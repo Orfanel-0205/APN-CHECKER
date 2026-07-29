@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "LandPortal Assistant",
+  "version": "0.7.0",
+  "description": "Batch-process parcel lists against LandPortal. Phase 7: CSV export.",
+  "permissions": [
+    "storage",
+    "scripting",
+    "tabs"
+  ],
+  "host_permissions": [
+    "*://*.landportal.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.landportal.com/*"
+      ],
+      "js": [
+        "selectors.js",
+        "rules.js",
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "action": {
+    "default_title": "LandPortal Assistant",
+    "default_popup": "popup.html"
+  }
+}

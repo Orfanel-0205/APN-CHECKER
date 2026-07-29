@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="head">
+    <p class="eyebrow">Parcel batch tool</p>
+    <h1 class="title">LandPortal Assistant</h1>
+  </header>
+
+  <section class="conn">
+    <span id="connDot" class="dot" data-state="idle" aria-hidden="true"></span>
+    <span id="connLabel" class="conn-label">Checking…</span>
+    <span id="connHost" class="conn-host"></span>
+    <button id="recheckBtn" class="linkbtn" type="button">Recheck</button>
+  </section>
+
+  <section class="intake">
+    <button id="uploadBtn" class="btn btn-primary" type="button">Upload CSV</button>
+    <input id="fileInput" type="file" accept=".csv,text/csv" hidden>
+    <p id="fileName" class="filename" data-empty="true">No file loaded</p>
+    <p id="mapping" class="mapping" hidden></p>
+  </section>
+
+  <section class="gauge" aria-label="Progress counters">
+    <div class="tickrule" aria-hidden="true"></div>
+    <div class="gauge-row">
+      <div class="cell">
+        <span class="cell-label">Total</span>
+        <span id="total" class="cell-value">0</span>
+      </div>
+      <div class="cell">
+        <span class="cell-label">Processed</span>
+        <span id="processed" class="cell-value">0</span>
+      </div>
+      <div class="cell">
+        <span class="cell-label">Remaining</span>
+        <span id="remaining" class="cell-value">0</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="status">
+    <span id="statusDot" class="dot" data-state="idle" aria-hidden="true"></span>
+    <p id="statusText" class="status-text" role="status" aria-live="polite">Load a CSV to begin.</p>
+  </section>
+
+  <section class="now">
+    <span class="now-label">Current</span>
+    <span id="nowApn" class="now-apn">—</span>
+    <span id="nowState" class="now-state"></span>
+  </section>
+
+  <section class="controls">
+    <button id="startBtn" class="btn" type="button" disabled>Start</button>
+    <button id="pauseBtn" class="btn" type="button" disabled>Pause</button>
+    <button id="resumeBtn" class="btn" type="button" disabled>Resume</button>
+  </section>
+
+  <section class="export">
+    <p class="export-label">Export</p>
+    <div class="export-grid">
+      <button id="dlDelete" class="btn" type="button" disabled>delete.csv<span id="cDelete" class="pill">0</span></button>
+      <button id="dlCommercial" class="btn" type="button" disabled>commercial_review.csv<span id="cCommercial" class="pill">0</span></button>
+      <button id="dlKeep" class="btn" type="button" disabled>keep.csv<span id="cKeep" class="pill">0</span></button>
+    </div>
+    <p id="unresolved" class="unresolved" hidden></p>
+  </section>
+
+  <footer class="foot">
+    <button id="resetBtn" class="linkbtn" type="button">Clear loaded list</button>
+    <span class="phase">Phase 7</span>
+  </footer>
+
+  <script src="vendor/papaparse.min.js"></script>
+  <script src="vendor/xlsx.full.min.js"></script>
+  <script src="exporter.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
