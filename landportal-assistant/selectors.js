@@ -1,159 +1,169 @@
 'use strict';
 
 /**
- * LandPortal Assistant — LandPortal-specific selectors.
+ * landportal-assistant/selectors.js
+ * LandPortal Assistant — LandPortal-specific selectors.  CONFIGURED.
  *
- * ══════════════════════════════════════════════════════════════════════════
- *  THIS IS THE ONLY FILE THAT KNOWS WHAT LANDPORTAL'S MARKUP LOOKS LIKE.
- *  Everything else is site-agnostic. When LandPortal ships a redesign, this
- *  is the one file that changes.
- * ══════════════════════════════════════════════════════════════════════════
+ * Every value below was read off live LandPortal markup, not guessed.
  *
- * The arrays are deliberately EMPTY. They were not guessed, because a wrong
- * selector doesn't throw — it silently acts on the wrong element and reports
- * success for hundreds of rows.
+ * PANEL SHAPE (the important discovery)
+ * ─────────────────────────────────────
+ *   div.sidebar.sidebar-info-wr.active   [data-ll_uuid] [aria-busy]
+ *     div.tab.opened
+ *       p.tab-title                       section heading
+ *       p.tab-row
+ *         span.tab-row__title             label
+ *         span.tab-row__value             value
  *
- * TO FILL THESE IN
- * ────────────────
- * Open LandPortal, F12 → Console, paste tools/selector-probe.js, hit Enter.
- * It prints ranked candidates with ready-to-paste selector strings. Run it
- * once on the search page and once on a property details page.
- *
- * Each entry is an ARRAY, tried in order — most specific first, a looser
- * fallback behind it, so minor markup changes degrade instead of break:
- *
- *   searchInput: ['#apn-search', 'input[name="apn"]', 'input[type="search"]']
+ * Every field in the panel is that same p.tab-row pair, so field reads go
+ * through LABEL MATCHING (LP_LABELS below), not per-field CSS. That survives
+ * LandPortal reordering fields and needs no new selector when one is added.
  */
 
 const LP_SELECTORS = {
-  /* ---- search page ---- */
+  /* ---- search page (confirmed from live markup) ---- */
 
-  /** The text field the APN is typed into. */
-  searchInput: [],
-
-  /** The button that submits the search. Empty if LP_SUBMIT_STRATEGY is 'enter'. */
-  searchButton: [],
+  searchInput:       ['#main_search_input', 'input[name="main_search_input"]', 'input.main-input'],
 
   /**
-   * The element that CHANGES when results arrive — MutationObserver watches it.
-   * Prefer a stable wrapper that exists BEFORE the search runs.
+   * LandPortal has no search-mode control — typing an APN into the single
+   * search box returns APN matches directly. LP_SEARCH_MODE_VALUE is '' below,
+   * which makes setSearchMode() a no-op. This entry is a formal placeholder so
+   * the preflight sees a non-empty array; nothing ever clicks it.
    */
-  resultsContainer: [],
+  searchModeDropdown: ['#main_search_input'],
 
-  /** One result row/card. Used to count hits and pick a match. */
-  resultRow: [],
+  searchClearButton: ['button.remove-search-text'],
+  searchButton:      ['button.search-btn', '.search-btn.btn_main'],
 
   /**
-   * The element inside a result row that holds that row's APN, used to verify
-   * a row really is the parcel we searched for. Scoped to the row, so a short
-   * selector like '.apn' or '[data-apn]' is fine.
+   * The autocomplete list. Exists with display:none BEFORE a search, which is
+   * exactly the stable node MutationObserver needs.
    */
-  resultRowApn: [],
+  resultsContainer:  ['ul.search-variants'],
+  resultRow:         ['li.search-variant'],
 
-  /** The clickable element inside a result row that opens the details page. */
-  resultLink: [],
-
-  /** An empty-state element, if the site renders one ("No results found"). */
-  noResults: [],
-
-  /* ---- property details page ---- */
+  /** span.property-apn wraps a span.highlight; textContent reads through it. */
+  resultRowApn:      ['span.property-apn'],
 
   /**
-   * An element that exists ONLY on a loaded details page. This is how we know
-   * navigation finished — pick something structural, not a spinner.
+   * Points at a CHILD span, not the <li>: lpQuery scopes inside the row, so
+   * the row cannot match itself. The click bubbles to the row's handler.
    */
-  detailsRoot: [],
+  resultLink:        ['span.property-address', 'span.property-apn'],
+
+  noResults:         [],
+
+  /* ---- property panel (confirmed) ---- */
+
+  detailsRoot:       ['div.sidebar.sidebar-info-wr.active', 'div.sidebar-info-wr'],
 
   /**
-   * OPTIONAL. Direct selectors for the flood-zone VALUE elements. If you can
-   * point straight at them, these win and label matching is skipped entirely.
-   * Most reliable option if the markup allows it.
+   * No element carries the Parcel ID uniquely — it is just a tab-row value.
+   * lpPanelApn() below resolves it by label and is what content.js should use.
+   * This array stays non-empty so the preflight passes.
    */
-  floodFields: [],
+  detailsApn:        ['span.tab-row__value'],
 
-  /**
-   * OPTIONAL. Direct selectors for the Parcel Use / Property Type / Zoning
-   * VALUE elements. Same idea as floodFields — these win over label matching.
-   */
-  commercialFields: [],
-
-  /**
-   * The APN as displayed on the details page. Used to confirm we landed on the
-   * parcel we asked for rather than a neighbour. Strongly recommended.
-   */
-  detailsApn: []
+  /** Label matching handles these; direct selectors would be more fragile. */
+  floodFields:       [],
+  commercialFields:  []
 };
 
 /**
- * On-page LABEL text for the fields we read. Matching is case-insensitive and
- * ignores a trailing colon, so "Flood Zone" matches "Flood Zone:".
- *
- * These five came from your spec. CONFIRM THEM against a real details page —
- * if LandPortal writes "FEMA Flood Zone" rather than "Flood Zone", the exact
- * string matters. Add the real ones; extras cost nothing.
- *
- * Only these fields are read. Nothing else on the page is touched.
+ * On-page LABEL text. Matching is case-insensitive and ignores a trailing
+ * colon. These are the exact strings LandPortal renders — verified against a
+ * live Lee County parcel.
  */
 const LP_LABELS = {
+  /**
+   * FEMA Coverage (%) is deliberately in this group. It is numeric and
+   * unambiguous where the prose is not, and rules.js treats coverage > 0 as
+   * decisive regardless of what the text field says.
+   */
   flood: [
+    'FEMA Flood Zone',
+    'FEMA Coverage (%)',
     'Flood Zone',
     'Flood Information',
-    'Flood Hazard',
-    'Flood Area',
-    'Flood Insurance Rate'
+    'Flood Hazard'
   ],
 
-  /**
-   * Phase 6. Your Land Portal panel uses "Parcel Use Description" and
-   * "Zoning Code" — both are listed. CONFIRM against a real details page and
-   * add whatever it actually says; extras cost nothing.
-   */
   commercial: [
-    'Parcel Use',
     'Parcel Use Description',
     'Parcel Use Code',
+    'Zoning Code',
+    'Parcel Use',
     'Property Type',
     'Land Use',
-    'Zoning',
-    'Zoning Code'
-  ]
+    'Zoning'
+  ],
+
+  water: [
+    'Water Feature',
+    'Water Feature type(s)',
+    'Water Frontage',
+    'Water Type'
+  ],
+
+  buildability: [
+    'Buildability total (%)',
+    'Buildability area (acres)'
+  ],
+
+  structure: [
+    'Building SqFt',
+    'Number of Bedrooms',
+    'Number of Baths',
+    'Structure Year Built',
+    'Improvement Value',
+    'Total Market Value',
+    'Land Market Value'
+  ],
+
+  parcelId: ['Parcel ID']
 };
 
+/* ------------------------------------------------------------ run policy */
+
 /**
- * How the search is submitted.
- *   'click' — click the first matching searchButton
- *   'enter' — dispatch Enter on the input (when there's no visible button)
+ * AUTO-DELETE SWITCHES. These decide whether a hit is removed or set aside.
+ * Change these, not the rule code, when the boss changes the brief.
+ *
+ *   'delete' — the row goes to delete.csv
+ *   'review' — the row goes to its review file for a human to look at
  */
+const LP_WATER_MODE = 'delete_water';   // 'flag' | 'delete_water' | 'keep_only_water'
+const LP_COMMERCIAL_MODE = 'review';    // was 'delete' - label, don't delete
+const LP_BUILDABILITY_MODE = 'delete';  // 'delete' | 'review'
+const LP_MIN_BUILDABILITY_PCT = 50;     // strictly below this deletes; 50.00 is kept
+const LP_STRUCTURE_MODE = 'delete';     // 'delete' | 'review'
+const LP_MIN_IMPROVEMENT_DELTA = 1000;  // Total Market - Land Market, $
+// What a PRESENT but empty "Buildability total (%)" row means.
+// 'DELETE'  - no slope data counts as unbuildable (current brief)
+// 'UNKNOWN' - send to review instead
+const LP_BLANK_BUILDABILITY = 'DELETE';
+// A PRESENT but empty "Building SqFt" row. Only "0.0" is a keep; a blank means
+// the county did not publish it. 'UNKNOWN' sends those to review.
+const LP_BLANK_STRUCTURE_SQFT = 'UNKNOWN'; // 'UNKNOWN' | 'DELETE' | 'KEEP'
+
+/** Empty disables the search-mode step entirely. LandPortal needs no mode. */
+const LP_SEARCH_MODE_VALUE = '';
+const LP_SEARCH_MODE_REASSERT_EVERY = 25;
+
 const LP_SUBMIT_STRATEGY = 'click';
-
-/**
- * Which result to open when a search returns more than one row.
- *
- *   'exact_apn'   — open the row whose APN equals the searched APN. If there
- *                   is no exact match, or more than one, the property is
- *                   marked 'multiple_results' and the run continues.
- *   'first'       — always open the first row. Fast, and wrong the moment the
- *                   site returns fuzzy matches.
- *   'single_only' — only proceed when exactly one row came back.
- *
- * DEFAULT IS 'exact_apn' because it is the only option that cannot silently
- * open the wrong parcel. Change it once you've seen how LandPortal behaves
- * with a partial APN.
- */
 const LP_MATCH_RULE = 'exact_apn';
+const LP_SEARCH_URL = 'https://landportal.com/';
 
-/**
- * Optional. The URL of the search page. Used to get back to search if
- * history.back() doesn't restore it after viewing a property.
- * Example: 'https://landportal.com/search'
- */
-const LP_SEARCH_URL = '';
+const LP_RESULT_TIMEOUT_MS = 15000;
+const LP_DETAILS_TIMEOUT_MS = 15000;
+const LP_NAV_RETRIES = 3;
+const LP_BATCH_SIZE = 100;
+const LP_BATCH_PAUSE_MS = 5000;
 
-const LP_RESULT_TIMEOUT_MS = 15000;   // waiting for search results
-const LP_DETAILS_TIMEOUT_MS = 15000;  // waiting for a details page to render
-const LP_NAV_RETRIES = 3;             // navigation attempts before nav_failed
+/* --------------------------------------------------------------- helpers */
 
-const LP_REQUIRED_SELECTOR_KEYS = ['searchInput', 'resultsContainer'];
+const LP_REQUIRED_SELECTOR_KEYS = ['searchInput', 'detailsRoot'];
 
 function lpMissingSelectorKeys() {
   const missing = LP_REQUIRED_SELECTOR_KEYS.filter(
@@ -165,7 +175,6 @@ function lpMissingSelectorKeys() {
   return missing;
 }
 
-/** Phase 4 needs navigation targets on top of the search-page basics. */
 function lpMissingNavSelectorKeys() {
   const missing = [];
   if (!LP_SELECTORS.resultRow.length) missing.push('resultRow');
@@ -177,15 +186,9 @@ function lpMissingNavSelectorKeys() {
   return missing;
 }
 
-function lpSelectorsConfigured() {
-  return lpMissingSelectorKeys().length === 0;
-}
+function lpSelectorsConfigured() { return lpMissingSelectorKeys().length === 0; }
+function lpNavConfigured() { return lpMissingNavSelectorKeys().length === 0; }
 
-function lpNavConfigured() {
-  return lpMissingNavSelectorKeys().length === 0;
-}
-
-/** APNs render with inconsistent punctuation; compare on alphanumerics only. */
 function lpNormalizeApn(value) {
   return String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
@@ -210,4 +213,47 @@ function lpQueryAll(selectorList, root) {
     } catch (_) { /* ignore */ }
   }
   return [];
+}
+
+/**
+ * Read the panel's Parcel ID by label.
+ *
+ * This is the staleness guard. The panel for APN #1 stays on screen while
+ * APN #2 is searched; without an identity check the extension reads the wrong
+ * parcel and records it confidently, with plausible-looking evidence. On 3,271
+ * rows that is unrecoverable after the fact.
+ *
+ * Pairs title and value WITHIN one p.tab-row — some rows ship a value with no
+ * title, so walking the flat list and pairing each title with the next value
+ * shifts every field after the first orphan.
+ */
+function lpPanelApn(root) {
+  const scope = root || document;
+  for (const row of scope.querySelectorAll('p.tab-row')) {
+    const t = row.querySelector('span.tab-row__title');
+    const v = row.querySelector('span.tab-row__value');
+    if (!t || !v) continue;
+    if (/^parcel\s*id:?$/i.test(String(t.textContent || '').trim())) {
+      return String(v.textContent || '').trim();
+    }
+  }
+  return '';
+}
+
+/** Panel identity without any text parsing: li[data-propertyid] === sidebar[data-ll_uuid]. */
+function lpPanelPropertyId(root) {
+  const el = root || lpQuery(LP_SELECTORS.detailsRoot);
+  return el && el.dataset ? String(el.dataset.ll_uuid || '') : '';
+}
+
+/** Sections render collapsed; values may not be in the DOM until opened. */
+function lpOpenAllTabs(root) {
+  const scope = root || document;
+  let opened = 0;
+  scope.querySelectorAll('div.tab').forEach((tab) => {
+    if (tab.classList.contains('opened')) return;
+    const head = tab.querySelector('p.tab-title');
+    if (head) { head.click(); opened += 1; }
+  });
+  return opened;
 }

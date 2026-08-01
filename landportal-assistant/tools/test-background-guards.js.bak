@@ -1,0 +1,162 @@
+/**
+ * tools/test-background-guards.js
+ * Unit tests for background.js selector guard behavior.
+ * Run from the extension folder:
+ *   node tools/test-background-guards.js
+ */
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+let failed = 0;
+const check = (name, cond, extra) => {
+  if (!cond) failed += 1;
+  console.log(`  ${cond ? 'PASS' : 'FAIL'}  ${name}${extra ? '  ' + extra : ''}`);
+};
+
+const STORAGE_KEY = 'lpa_state';
+const broadcasts = [];
+const tabMessages = [];
+const emptySelectorsJs = `
+  /* Example only:
+     searchInput: ['#example']
+  */
+  const LP_SELECTORS = {
+    searchInput: [],
+    searchButton: [],
+    searchModeDropdown: [],
+    resultsContainer: [],
+    resultRow: [],
+    resultRowApn: [],
+    detailsRoot: [],
+    detailsApn: []
+  };
+  const LP_SUBMIT_STRATEGY = 'click';
+`;
+const EXPECTED_MISSING = [
+  'searchInput',
+  'searchModeDropdown',
+  'detailsRoot',
+  'detailsApn',
+  'searchButton'
+];
+const storage = {
+  [STORAGE_KEY]: freshLoadedState(true)
+};
+
+function freshLoadedState(isRunning) {
+  return {
+    properties: [
+      { apn: 'A-1', owner: 'Alpha', address: '1 First St', status: 'pending', reason: '', evidence: '', decidedAt: '' },
+      { apn: 'A-2', owner: 'Bravo', address: '2 Second St', status: 'pending', reason: '', evidence: '', decidedAt: '' }
+    ],
+    meta: { total: 2, processed: 0, currentIndex: 0, isRunning, isPaused: false }
+  };
+}
+
+const chrome = {
+  storage: {
+    local: {
+      get: async (key) => ({ [key]: storage[key] }),
+      set: async (bag) => Object.assign(storage, bag)
+    }
+  },
+  tabs: {
+    query: async () => [{ id: 7, url: 'https://app.landportal.com/search' }],
+    sendMessage: async (_tabId, msg) => {
+      tabMessages.push(msg);
+      return {
+        ok: true,
+        selectorsConfigured: true,
+      missingSelectors: []
+      };
+    }
+  },
+  scripting: {
+    executeScript: async () => []
+  },
+  runtime: {
+    getURL: (file) => `chrome-extension://test/${file}`,
+    sendMessage: (msg) => {
+      broadcasts.push(msg);
+      return { catch: () => {} };
+    },
+    onMessage: { addListener: () => {} },
+    onInstalled: { addListener: () => {} }
+  }
+};
+
+const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+const src = [
+  read('storage-chunks.js'),
+  read('pacing.js'),
+  read('exporter.js'),
+  read('background.js')
+].join('\n');
+const context = {
+  chrome,
+  console,
+  fetch: async () => ({
+    ok: true,
+    text: async () => emptySelectorsJs
+  }),
+  setTimeout,
+  clearTimeout,
+  URL
+};
+
+vm.createContext(context);
+vm.runInContext(src, context);
+
+(async () => {
+  console.log('selector configuration guard');
+  check('selector config reasons are fatal',
+    context.isSelectorConfigurationFailure('selectors_not_configured') &&
+    context.isSelectorConfigurationFailure('nav_selectors_not_configured'));
+  check('ordinary search failures are not fatal',
+    !context.isSelectorConfigurationFailure('result_timeout'));
+  check('packaged selector source detects empty arrays despite comment examples',
+    JSON.stringify(context.missingSelectorKeysFromSource(emptySelectorsJs)) ===
+    JSON.stringify(EXPECTED_MISSING));
+
+  await context.runLoop();
+
+  const state = storage[STORAGE_KEY];
+  check('only one row processed', state.meta.processed === 1, `got ${state.meta.processed}`);
+  check('cursor advances to row 2', state.meta.currentIndex === 1, `got ${state.meta.currentIndex}`);
+  check('run is stopped', state.meta.isRunning === false && state.meta.isPaused === false,
+    JSON.stringify(state.meta));
+  check('first row marked search_failed/selectors_not_configured',
+    state.properties[0].status === 'search_failed' &&
+    state.properties[0].reason === 'selectors_not_configured',
+    JSON.stringify(state.properties[0]));
+  check('second row remains pending',
+    state.properties[1].status === 'pending' && state.properties[1].reason === '',
+    JSON.stringify(state.properties[1]));
+  check('halt message broadcast',
+    broadcasts.some((msg) => msg.type === 'RUN_HALTED' &&
+      /selectors\.js is not configured/.test(msg.payload && msg.payload.reason)));
+
+  console.log('\nstart preflight');
+  storage[STORAGE_KEY] = freshLoadedState(false);
+  broadcasts.length = 0;
+  tabMessages.length = 0;
+
+  const res = await context.handleRunCommand('START');
+  const startState = storage[STORAGE_KEY];
+  check('START returns halted state', res.ok && res.halted === true, JSON.stringify(res));
+  check('START preflight processes one row', startState.meta.processed === 1,
+    `got ${startState.meta.processed}`);
+  check('START preflight leaves run stopped',
+    startState.meta.isRunning === false && startState.meta.isPaused === false,
+    JSON.stringify(startState.meta));
+  check('START preflight does not forward START or SEARCH_APN',
+    !tabMessages.some((msg) => msg.type === 'START' || msg.type === 'SEARCH_APN'),
+    JSON.stringify(tabMessages));
+
+  console.log(failed === 0 ? '\nAll tests passed.' : `\n${failed} test(s) FAILED.`);
+  process.exit(failed === 0 ? 0 : 1);
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

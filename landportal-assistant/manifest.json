@@ -1,12 +1,17 @@
 {
   "manifest_version": 3,
   "name": "LandPortal Assistant",
-  "version": "0.7.0",
-  "description": "Batch-process parcel lists against LandPortal. Phase 7: CSV export.",
+  "version": "0.8.0",
+  "description": "Batch-process parcel lists against LandPortal. Phase 8: side panel automation.",
   "permissions": [
     "storage",
     "scripting",
-    "tabs"
+    "tabs",
+    "sidePanel",
+    "alarms",
+    "unlimitedStorage",
+    "offscreen",
+    "downloads"
   ],
   "host_permissions": [
     "*://*.landportal.com/*"
@@ -31,5 +36,8 @@
   "action": {
     "default_title": "LandPortal Assistant",
     "default_popup": "popup.html"
+  },
+  "side_panel": {
+    "default_path": "popup.html"
   }
 }

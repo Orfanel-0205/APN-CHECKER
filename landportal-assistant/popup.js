@@ -1,6 +1,7 @@
 'use strict';
 
 /**
+ * landportal-assistant/popup.js
  * LandPortal Assistant — popup controller.
  *
  * Parses the CSV here (the file input lives in this document), normalises rows
@@ -25,12 +26,17 @@ const el = {
   startBtn: document.getElementById('startBtn'),
   pauseBtn: document.getElementById('pauseBtn'),
   resumeBtn: document.getElementById('resumeBtn'),
+  autoStart: document.getElementById('autoStart'),
+  autoExport: document.getElementById('autoExport'),
+  summary: document.getElementById('summary'),
   dlDelete: document.getElementById('dlDelete'),
-  dlCommercial: document.getElementById('dlCommercial'),
+  dlWater: document.getElementById('dlWater'),
   dlKeep: document.getElementById('dlKeep'),
+  dlUnresolved: document.getElementById('dlUnresolved'),
   cDelete: document.getElementById('cDelete'),
-  cCommercial: document.getElementById('cCommercial'),
+  cWater: document.getElementById('cWater'),
   cKeep: document.getElementById('cKeep'),
+  cUnresolved: document.getElementById('cUnresolved'),
   unresolved: document.getElementById('unresolved'),
   nowApn: document.getElementById('nowApn'),
   nowState: document.getElementById('nowState'),
@@ -38,6 +44,7 @@ const el = {
 };
 
 let lastState = null;
+let lastPrefs = { autoStart: false, autoExport: true };
 let lastConnection = { connected: false, dot: 'idle', label: 'Checking…', host: '' };
 
 /* ---------------------------------------------------------------- header map
@@ -110,9 +117,37 @@ function applyButtonState() {
   el.resumeBtn.disabled = !loaded || !isRunning || !isPaused;
 }
 
+function renderSummary(summary) {
+  if (!summary || !summary.counts) {
+    el.summary.hidden = true;
+    el.summary.textContent = '';
+    return;
+  }
+
+  const unresolvedDetail = summary.unresolvedReasons
+    ? Object.entries(summary.unresolvedReasons)
+        .map(([key, count]) => `${count} ${key}`)
+        .join(', ')
+    : '';
+
+  el.summary.hidden = false;
+  el.summary.textContent = [
+    summary.text || 'Run complete',
+    `KEEP               ${summary.counts.KEEP || 0}`,
+    `DELETE             ${summary.counts.DELETE || 0}`,
+    `COMMERCIAL_REVIEW  ${summary.counts.COMMERCIAL_REVIEW || 0}`,
+    `WATER_REVIEW       ${summary.counts.WATER_REVIEW || 0}`,
+    `STRUCTURE_REVIEW   ${summary.counts.STRUCTURE_REVIEW || 0}`,
+    `structure_sqft_blank ${summary.counts.structure_sqft_blank || 0}`,
+    `unresolved         ${summary.counts.unresolved || 0}${unresolvedDetail ? ` (${unresolvedDetail})` : ''}`,
+    `average            ${Number(summary.averageSeconds || 0).toFixed(1)}s/row`
+  ].join('\n');
+}
+
 function render(state, conn) {
   lastState = state;
   renderExports(state);
+  renderSummary(state.meta.summary);
   if (conn) lastConnection = conn;
   applyButtonState();
 
@@ -147,14 +182,34 @@ async function refreshConnection() {
   if (res.ok) renderConnection(res.connection);
 }
 
+async function refreshPrefs() {
+  const res = await send('GET_PREFS');
+  if (!res.ok) return;
+  lastPrefs = res.prefs || lastPrefs;
+  el.autoStart.checked = Boolean(lastPrefs.autoStart);
+  el.autoExport.checked = lastPrefs.autoExport !== false;
+}
+
+async function updatePrefs(patch) {
+  const res = await send('SET_PREFS', { ...lastPrefs, ...patch });
+  if (!res.ok) {
+    setStatus(res.error, 'error', 'error');
+    el.autoStart.checked = Boolean(lastPrefs.autoStart);
+    el.autoExport.checked = lastPrefs.autoExport !== false;
+    return;
+  }
+  lastPrefs = res.prefs || lastPrefs;
+  el.autoStart.checked = Boolean(lastPrefs.autoStart);
+  el.autoExport.checked = lastPrefs.autoExport !== false;
+}
+
 /* --------------------------------------------------------------- CSV import */
 
 function parseFile(file) {
   return new Promise((resolve, reject) => {
     window.Papa.parse(file, {
-      header: true,
-      skipEmptyLines: 'greedy',
-      transformHeader: (h) => String(h || '').trim(),
+      header: false,
+      skipEmptyLines: false,
       complete: resolve,
       error: reject
     });
@@ -185,7 +240,17 @@ async function handleFile(file) {
     return;
   }
 
-  const headers = (results.meta && results.meta.fields) || [];
+  const parsedRows = Array.isArray(results.data) ? results.data : [];
+  const headerIndex = window.LPCsvImport.findHeaderRow(parsedRows);
+
+  if (headerIndex === -1) {
+    setStatus('No APN header row found. Make sure the CSV includes an "APN" column.', 'error', 'error');
+    el.mapping.hidden = false;
+    el.mapping.textContent = `Rows checked: ${parsedRows.length}`;
+    return;
+  }
+
+  const headers = window.LPCsvImport.headersFromRow(parsedRows[headerIndex]);
   const cols = {
     apn: pickColumn(headers, ALIASES.apn),
     owner: pickColumn(headers, ALIASES.owner),
@@ -200,10 +265,21 @@ async function handleFile(file) {
     return;
   }
 
-  const rows = results.data.map((r) => ({
-    apn: cols.apn ? r[cols.apn] : '',
-    owner: cols.owner ? r[cols.owner] : '',
-    address: cols.address ? r[cols.address] : ''
+  const dataRows = window.LPCsvImport.dataRowsAfterHeader(parsedRows, headerIndex);
+  const blankRowCount = parsedRows
+    .slice(headerIndex + 1)
+    .filter((row) => window.LPCsvImport.isEmptyRow(row))
+    .length;
+  const colIndexes = {
+    apn: cols.apn ? headers.indexOf(cols.apn) : -1,
+    owner: cols.owner ? headers.indexOf(cols.owner) : -1,
+    address: cols.address ? headers.indexOf(cols.address) : -1
+  };
+
+  const rows = dataRows.map((r) => ({
+    apn: window.LPCsvImport.cellAt(r, colIndexes.apn),
+    owner: window.LPCsvImport.cellAt(r, colIndexes.owner),
+    address: window.LPCsvImport.cellAt(r, colIndexes.address)
   }));
 
   const res = await send('LOAD_CSV', { rows });
@@ -223,6 +299,7 @@ async function handleFile(file) {
     `APN      → ${cols.apn}`,
     `Owner    → ${cols.owner || '(not found — left blank)'}`,
     `Address  → ${cols.address || '(not found — left blank)'}`,
+    blankRowCount ? `Blank    -> ${blankRowCount} empty row(s) skipped` : null,
     res.skippedBlankApn ? `Skipped  → ${res.skippedBlankApn} row(s) with a blank APN` : null,
     dupes ? `Note     → ${dupes} duplicate APN(s) kept in place` : null,
     results.errors && results.errors.length
@@ -230,14 +307,25 @@ async function handleFile(file) {
   ].filter(Boolean).join('\n');
 
   render(res.state);
+  if (res.halted) {
+    setStatus(`Stopped: ${res.reason}`, 'error', 'error');
+  } else if (res.autoStarted) {
+    setStatus('Auto-started.', 'running');
+  }
 }
 
 /* ---------------------------------------------------------------- exports */
 
 const EXPORT_BUTTONS = [
   { btn: 'dlDelete', pill: 'cDelete', key: 'delete', file: 'delete.csv', statuses: ['DELETE'] },
-  { btn: 'dlCommercial', pill: 'cCommercial', key: 'commercial', file: 'commercial_review.csv', statuses: ['COMMERCIAL_REVIEW'] },
-  { btn: 'dlKeep', pill: 'cKeep', key: 'keep', file: 'keep.csv', statuses: ['KEEP'] }
+  { btn: 'dlWater', pill: 'cWater', key: 'water', file: 'water_review.csv', statuses: ['WATER_REVIEW'] },
+  { btn: 'dlKeep', pill: 'cKeep', key: 'keep', file: 'keep.csv', statuses: ['KEEP'] },
+  { btn: 'dlUnresolved', pill: 'cUnresolved', key: 'unresolved', file: 'unresolved.csv',
+    statuses: [
+      'pending', 'search_failed', 'no_results', 'nav_failed',
+      'multiple_results', 'REVIEW_NO_FLOOD_DATA', 'BUILDABILITY_REVIEW',
+      'STRUCTURE_REVIEW', 'COMMERCIAL_REVIEW'
+    ] }
 ];
 
 function renderExports(state) {
@@ -253,8 +341,9 @@ function renderExports(state) {
   if (counts.unresolved > 0) {
     el.unresolved.hidden = false;
     el.unresolved.textContent =
-      `${counts.unresolved} row(s) are in no export yet — still pending, or ` +
-      `search_failed / no_results / nav_failed / multiple_results / REVIEW_NO_FLOOD_DATA.`;
+      `${counts.unresolved} row(s) are in unresolved.csv: pending / search_failed / ` +
+      `no_results / nav_failed / multiple_results / REVIEW_NO_FLOOD_DATA / ` +
+      `BUILDABILITY_REVIEW / STRUCTURE_REVIEW / COMMERCIAL_REVIEW.`;
   } else {
     el.unresolved.hidden = true;
   }
@@ -292,7 +381,9 @@ async function handleExport(cfg) {
   if (!res.ok) return setStatus(res.error, 'error', 'error');
 
   const stamp = new Date().toISOString();
-  const rows = lpExportRows(res.state.properties, cfg.statuses, stamp);
+  const rows = typeof lpExportRowsForCategory === 'function'
+    ? lpExportRowsForCategory(res.state.properties, cfg, stamp)
+    : lpExportRows(res.state.properties, cfg.statuses, stamp);
 
   if (rows.length === 0) {
     setStatus(`Nothing to export for ${cfg.file}.`, 'ready');
@@ -317,6 +408,8 @@ el.fileInput.addEventListener('change', (e) => {
 });
 
 el.recheckBtn.addEventListener('click', refreshConnection);
+el.autoStart.addEventListener('change', () => updatePrefs({ autoStart: el.autoStart.checked }));
+el.autoExport.addEventListener('change', () => updatePrefs({ autoExport: el.autoExport.checked }));
 
 async function runCommand(type) {
   const res = await send(type);
@@ -326,6 +419,10 @@ async function runCommand(type) {
     return;
   }
   render(res.state);
+  if (res.halted) {
+    setStatus(`Stopped: ${res.reason}`, 'error', 'error');
+    return;
+  }
   if (type === 'START') {
     setStatus('Started.', 'running');
   }
@@ -367,6 +464,11 @@ chrome.runtime.onMessage.addListener((msg) => {
     const p = msg.payload;
     el.nowState.textContent = p.status;
     setStatus(`${p.apn} → ${p.status} (${p.reason})`, 'paused');
+  } else if (type === 'STRUCTURE_VERDICT') {
+    const p = msg.payload;
+    el.nowState.textContent = p.status;
+    setStatus(`${p.apn} -> ${p.status} (${p.reason})`,
+      p.status === 'DELETE' ? 'error' : 'paused');
   } else if (type === 'STEP_RETRY') {
     el.nowState.textContent = `Retry ${msg.payload.attempt}/${msg.payload.of}`;
   } else if (type === 'STEP_DONE') {
@@ -374,12 +476,14 @@ chrome.runtime.onMessage.addListener((msg) => {
     el.processed.textContent = String(p.processed);
     el.remaining.textContent = String(Math.max(0, p.total - p.processed));
     el.nowState.textContent = p.status;
-    const decided = ['loaded', 'KEEP', 'DELETE', 'COMMERCIAL_REVIEW'];
+    const decided = ['loaded', 'KEEP', 'DELETE', 'COMMERCIAL_REVIEW', 'WATER_REVIEW',
+      'BUILDABILITY_REVIEW', 'STRUCTURE_REVIEW', 'REVIEW_NO_FLOOD_DATA'];
     if (!decided.includes(p.status)) {
       setStatus(`${p.apn}: ${p.reason} — skipped, continuing.`, 'running');
     }
   } else if (type === 'RUN_FINISHED') {
     el.nowState.textContent = 'done';
+    if (msg.payload && msg.payload.summary) renderSummary(msg.payload.summary);
     refresh();
     setStatus(`Finished — ${msg.payload.processed} of ${msg.payload.total} processed.`, 'ready');
   } else if (type === 'RUN_HALTED') {
@@ -398,3 +502,4 @@ if (typeof window.Papa === 'undefined') {
 }
 
 refresh();
+refreshPrefs();

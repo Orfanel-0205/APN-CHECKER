@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!--popup.html-->
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -59,12 +60,26 @@
     <button id="resumeBtn" class="btn" type="button" disabled>Resume</button>
   </section>
 
+  <section class="prefs">
+    <label class="checkrow">
+      <input id="autoStart" type="checkbox">
+      <span>Auto-start when connected</span>
+    </label>
+    <label class="checkrow">
+      <input id="autoExport" type="checkbox">
+      <span>Auto-export on completion</span>
+    </label>
+  </section>
+
+  <section id="summary" class="summary" hidden></section>
+
   <section class="export">
     <p class="export-label">Export</p>
     <div class="export-grid">
       <button id="dlDelete" class="btn" type="button" disabled>delete.csv<span id="cDelete" class="pill">0</span></button>
-      <button id="dlCommercial" class="btn" type="button" disabled>commercial_review.csv<span id="cCommercial" class="pill">0</span></button>
+      <button id="dlWater" class="btn" type="button" disabled>water_review.csv<span id="cWater" class="pill">0</span></button>
       <button id="dlKeep" class="btn" type="button" disabled>keep.csv<span id="cKeep" class="pill">0</span></button>
+      <button id="dlUnresolved" class="btn" type="button" disabled>unresolved.csv<span id="cUnresolved" class="pill">0</span></button>
     </div>
     <p id="unresolved" class="unresolved" hidden></p>
   </section>
@@ -77,6 +92,7 @@
   <script src="vendor/papaparse.min.js"></script>
   <script src="vendor/xlsx.full.min.js"></script>
   <script src="exporter.js"></script>
+  <script src="csv-importer.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

@@ -1,213 +1,147 @@
-'use strict';
-
 /**
- * LandPortal Assistant — LandPortal-specific selectors.
+ * tools/selector-probe.js
+ * LandPortal Assistant — selector probe.
  *
- * ══════════════════════════════════════════════════════════════════════════
- *  THIS IS THE ONLY FILE THAT KNOWS WHAT LANDPORTAL'S MARKUP LOOKS LIKE.
- *  Everything else is site-agnostic. When LandPortal ships a redesign, this
- *  is the one file that changes.
- * ══════════════════════════════════════════════════════════════════════════
+ * Open LandPortal, press F12 → Console, paste this whole file, hit Enter.
+ * It prints ranked candidates for each selector slot in selectors.js, with
+ * a ready-to-paste selector string for each.
  *
- * The arrays are deliberately EMPTY. They were not guessed, because a wrong
- * selector doesn't throw — it silently acts on the wrong element and reports
- * success for hundreds of rows.
+ * Run it TWICE: once before searching, and once with a property side panel
+ * open so detailsRoot/detailsApn candidates are visible.
  *
- * TO FILL THESE IN
- * ────────────────
- * Open LandPortal, F12 → Console, paste tools/selector-probe.js, hit Enter.
- * It prints ranked candidates with ready-to-paste selector strings. Run it
- * once on the search page and once on a property details page.
- *
- * Each entry is an ARRAY, tried in order — most specific first, a looser
- * fallback behind it, so minor markup changes degrade instead of break:
- *
- *   searchInput: ['#apn-search', 'input[name="apn"]', 'input[type="search"]']
+ * It only reads the DOM. It changes nothing.
  */
+(() => {
+  const esc = (s) => (window.CSS && CSS.escape ? CSS.escape(s) : s);
 
-const LP_SELECTORS = {
-  /* ---- search page ---- */
+  // Build the most stable selector available for an element.
+  function selectorFor(el) {
+    if (el.id) return `#${esc(el.id)}`;
+    for (const attr of ['data-testid', 'data-test', 'data-cy', 'name', 'aria-label']) {
+      const v = el.getAttribute(attr);
+      if (v) return `${el.tagName.toLowerCase()}[${attr}="${v}"]`;
+    }
+    const cls = (el.className || '').toString().trim().split(/\s+/)
+      .filter((c) => c && !/^(ng-|is-|has-)/.test(c) && !/\d{4,}/.test(c))[0];
+    if (cls) return `${el.tagName.toLowerCase()}.${esc(cls)}`;
+    return el.tagName.toLowerCase();
+  }
 
-  /** The text field the APN is typed into. */
-  searchInput: [],
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
 
-  /** The button that submits the search. Empty if LP_SUBMIT_STRATEGY is 'enter'. */
-  searchButton: [],
+  const describe = (el) => ({
+    selector: selectorFor(el),
+    tag: el.tagName.toLowerCase(),
+    id: el.id || '',
+    name: el.getAttribute('name') || '',
+    placeholder: el.getAttribute('placeholder') || '',
+    ariaLabel: el.getAttribute('aria-label') || '',
+    text: (el.innerText || el.value || '').trim().slice(0, 40),
+    visible: visible(el),
+    el
+  });
 
-  /**
-   * The element that CHANGES when results arrive — MutationObserver watches it.
-   * Prefer a stable wrapper that exists BEFORE the search runs.
-   */
-  resultsContainer: [],
+  const APN_HINT = /apn|parcel|strap|folio|account|search/i;
 
-  /** One result row/card. Used to count hits and pick a match. */
-  resultRow: [],
+  const inputs = Array.from(document.querySelectorAll('input, textarea'))
+    .filter(visible)
+    .map(describe)
+    .sort((a, b) => {
+      const score = (x) => APN_HINT.test(
+        `${x.id} ${x.name} ${x.placeholder} ${x.ariaLabel}`
+      ) ? 0 : 1;
+      return score(a) - score(b);
+    });
 
-  /**
-   * The element inside a result row that holds that row's APN, used to verify
-   * a row really is the parcel we searched for. Scoped to the row, so a short
-   * selector like '.apn' or '[data-apn]' is fine.
-   */
-  resultRowApn: [],
+  const buttons = Array.from(document.querySelectorAll(
+    'button, input[type="submit"], [role="button"], a.btn'
+  )).filter(visible).map(describe)
+    .sort((a, b) => (/search|find|go|submit/i.test(a.text) ? 0 : 1)
+                  - (/search|find|go|submit/i.test(b.text) ? 0 : 1));
 
-  /** The clickable element inside a result row that opens the details page. */
-  resultLink: [],
+  const dropdowns = Array.from(document.querySelectorAll(
+    'select, button, [role="combobox"], [aria-haspopup="listbox"], [aria-haspopup="menu"]'
+  )).filter(visible).map(describe)
+    .sort((a, b) => (/apn|parcel|select value|status|price|details|type/i.test(a.text + a.ariaLabel) ? 0 : 1)
+                  - (/apn|parcel|select value|status|price|details|type/i.test(b.text + b.ariaLabel) ? 0 : 1));
 
-  /** An empty-state element, if the site renders one ("No results found"). */
-  noResults: [],
-
-  /* ---- property details page ---- */
-
-  /**
-   * An element that exists ONLY on a loaded details page. This is how we know
-   * navigation finished — pick something structural, not a spinner.
-   */
-  detailsRoot: [],
-
-  /**
-   * OPTIONAL. Direct selectors for the flood-zone VALUE elements. If you can
-   * point straight at them, these win and label matching is skipped entirely.
-   * Most reliable option if the markup allows it.
-   */
-  floodFields: [],
-
-  /**
-   * OPTIONAL. Direct selectors for the Parcel Use / Property Type / Zoning
-   * VALUE elements. Same idea as floodFields — these win over label matching.
-   */
-  commercialFields: [],
-
-  /**
-   * The APN as displayed on the details page. Used to confirm we landed on the
-   * parcel we asked for rather than a neighbour. Strongly recommended.
-   */
-  detailsApn: []
-};
-
-/**
- * On-page LABEL text for the fields we read. Matching is case-insensitive and
- * ignores a trailing colon, so "Flood Zone" matches "Flood Zone:".
- *
- * These five came from your spec. CONFIRM THEM against a real details page —
- * if LandPortal writes "FEMA Flood Zone" rather than "Flood Zone", the exact
- * string matters. Add the real ones; extras cost nothing.
- *
- * Only these fields are read. Nothing else on the page is touched.
- */
-const LP_LABELS = {
-  flood: [
-    'Flood Zone',
-    'Flood Information',
-    'Flood Hazard',
-    'Flood Area',
-    'Flood Insurance Rate'
-  ],
-
-  /**
-   * Phase 6. Your Land Portal panel uses "Parcel Use Description" and
-   * "Zoning Code" — both are listed. CONFIRM against a real details page and
-   * add whatever it actually says; extras cost nothing.
-   */
-  commercial: [
-    'Parcel Use',
-    'Parcel Use Description',
-    'Parcel Use Code',
-    'Property Type',
-    'Land Use',
-    'Zoning',
-    'Zoning Code'
-  ]
-};
-
-/**
- * How the search is submitted.
- *   'click' — click the first matching searchButton
- *   'enter' — dispatch Enter on the input (when there's no visible button)
- */
-const LP_SUBMIT_STRATEGY = 'click';
-
-/**
- * Which result to open when a search returns more than one row.
- *
- *   'exact_apn'   — open the row whose APN equals the searched APN. If there
- *                   is no exact match, or more than one, the property is
- *                   marked 'multiple_results' and the run continues.
- *   'first'       — always open the first row. Fast, and wrong the moment the
- *                   site returns fuzzy matches.
- *   'single_only' — only proceed when exactly one row came back.
- *
- * DEFAULT IS 'exact_apn' because it is the only option that cannot silently
- * open the wrong parcel. Change it once you've seen how LandPortal behaves
- * with a partial APN.
- */
-const LP_MATCH_RULE = 'exact_apn';
-
-/**
- * Optional. The URL of the search page. Used to get back to search if
- * history.back() doesn't restore it after viewing a property.
- * Example: 'https://landportal.com/search'
- */
-const LP_SEARCH_URL = '';
-
-const LP_RESULT_TIMEOUT_MS = 15000;   // waiting for search results
-const LP_DETAILS_TIMEOUT_MS = 15000;  // waiting for a details page to render
-const LP_NAV_RETRIES = 3;             // navigation attempts before nav_failed
-
-const LP_REQUIRED_SELECTOR_KEYS = ['searchInput', 'resultsContainer'];
-
-function lpMissingSelectorKeys() {
-  const missing = LP_REQUIRED_SELECTOR_KEYS.filter(
-    (k) => !Array.isArray(LP_SELECTORS[k]) || LP_SELECTORS[k].length === 0
+  const clearButtons = buttons.filter((b) =>
+    /^(?:x|×|clear)$/i.test(b.text) || /clear|reset/i.test(b.ariaLabel)
   );
-  if (LP_SUBMIT_STRATEGY === 'click' && LP_SELECTORS.searchButton.length === 0) {
-    missing.push('searchButton');
-  }
-  return missing;
-}
 
-/** Phase 4 needs navigation targets on top of the search-page basics. */
-function lpMissingNavSelectorKeys() {
-  const missing = [];
-  if (!LP_SELECTORS.resultRow.length) missing.push('resultRow');
-  if (!LP_SELECTORS.resultLink.length) missing.push('resultLink');
-  if (!LP_SELECTORS.detailsRoot.length) missing.push('detailsRoot');
-  if (LP_MATCH_RULE === 'exact_apn' && !LP_SELECTORS.resultRowApn.length) {
-    missing.push('resultRowApn');
-  }
-  return missing;
-}
+  // Likely results containers: elements holding several repeated children.
+  const containers = Array.from(document.querySelectorAll('div, ul, tbody, section'))
+    .filter((el) => {
+      if (!visible(el)) return false;
+      const kids = Array.from(el.children);
+      if (kids.length < 2) return false;
+      const tags = new Set(kids.map((k) => k.tagName));
+      return tags.size <= 2 && kids.length >= 2 && el.children.length <= 200;
+    })
+    .map((el) => ({
+      ...describe(el),
+      childCount: el.children.length,
+      childTag: el.children[0] ? el.children[0].tagName.toLowerCase() : ''
+    }))
+    .sort((a, b) => b.childCount - a.childCount)
+    .slice(0, 8);
 
-function lpSelectorsConfigured() {
-  return lpMissingSelectorKeys().length === 0;
-}
+  const panels = Array.from(document.querySelectorAll('aside, section, div, [role="region"], [role="dialog"]'))
+    .filter((el) => visible(el) && /parcel id|owner name|property overview|parcel address/i.test(el.innerText || ''))
+    .map((el) => ({
+      ...describe(el),
+      text: (el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 90)
+    }))
+    .slice(0, 8);
 
-function lpNavConfigured() {
-  return lpMissingNavSelectorKeys().length === 0;
-}
+  const parcelIdNodes = Array.from(document.querySelectorAll('dt, th, td, label, span, div, p, strong, b'))
+    .filter((el) => visible(el) && /parcel id/i.test((el.innerText || el.textContent || '').trim()))
+    .map(describe)
+    .slice(0, 12);
 
-/** APNs render with inconsistent punctuation; compare on alphanumerics only. */
-function lpNormalizeApn(value) {
-  return String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-}
+  const show = (title, rows, cols) => {
+    console.log(`%c\n${title}`, 'font-weight:bold;font-size:13px');
+    if (!rows.length) { console.log('  (none found)'); return; }
+    console.table(rows.map((r) => {
+      const o = {};
+      cols.forEach((c) => { o[c] = r[c]; });
+      return o;
+    }));
+  };
 
-function lpQuery(selectorList, root) {
-  const scope = root || document;
-  for (const sel of selectorList || []) {
-    try {
-      const found = scope.querySelector(sel);
-      if (found) return found;
-    } catch (_) { /* an invalid selector shouldn't take the run down */ }
-  }
-  return null;
-}
+  console.log('%cLandPortal Assistant — selector probe',
+    'font-weight:bold;font-size:15px;color:#0B5FA5');
+  console.log(`URL: ${location.href}`);
 
-function lpQueryAll(selectorList, root) {
-  const scope = root || document;
-  for (const sel of selectorList || []) {
-    try {
-      const found = scope.querySelectorAll(sel);
-      if (found && found.length) return Array.from(found);
-    } catch (_) { /* ignore */ }
-  }
-  return [];
-}
+  show('1. searchInput candidates (APN-ish ones first)', inputs,
+    ['selector', 'id', 'name', 'placeholder', 'ariaLabel']);
+  show('2. searchButton candidates (Search/Find/Go first)', buttons,
+    ['selector', 'text', 'id', 'ariaLabel']);
+  show('3. searchModeDropdown candidates', dropdowns,
+    ['selector', 'text', 'id', 'ariaLabel']);
+  show('4. searchClearButton candidates', clearButtons,
+    ['selector', 'text', 'id', 'ariaLabel']);
+  show('5. resultsContainer candidates (most repeated children first)', containers,
+    ['selector', 'childCount', 'childTag', 'id']);
+  show('6. detailsRoot candidates (property side panel)', panels,
+    ['selector', 'text', 'id', 'ariaLabel']);
+  show('7. detailsApn / Parcel ID candidates', parcelIdNodes,
+    ['selector', 'text', 'id', 'ariaLabel']);
+
+  console.log(
+    '%cPaste the winners into selectors.js, e.g.\n' +
+    "  searchInput:        ['#apn-search'],\n" +
+    "  searchModeDropdown: ['button[aria-label=\"Search mode\"]'],\n" +
+    "  searchClearButton:  ['button[aria-label=\"Clear search\"]'],\n" +
+    "  searchButton:       ['button[aria-label=\"Search\"]'],\n" +
+    "  detailsRoot:        ['aside.property-panel'],\n" +
+    "  detailsApn:         ['[data-field=\"parcel-id\"]'],",
+    'color:#1F6F4A'
+  );
+  console.log('Hover a row and expand `el` in the table to highlight the node.');
+
+  return { inputs, buttons, dropdowns, clearButtons, containers, panels, parcelIdNodes };
+})();

@@ -1,4 +1,5 @@
 /**
+ * tools/test-rules.js
  * Unit tests for rules.js. Run from the extension folder:
  *   node tools/test-rules.js
  * No dependencies, no network. Exits non-zero on failure.
@@ -13,11 +14,19 @@ new Function('exports', src
   + '\nexports.lpClassifyFloodText = lpClassifyFloodText;'
   + '\nexports.lpClassifyFloodFields = lpClassifyFloodFields;'
   + '\nexports.lpClassifyCommercialText = lpClassifyCommercialText;'
-  + '\nexports.lpClassifyCommercialFields = lpClassifyCommercialFields;')(sandbox);
+  + '\nexports.lpClassifyCommercialFields = lpClassifyCommercialFields;'
+  + '\nexports.lpClassifyWaterText = lpClassifyWaterText;'
+  + '\nexports.lpClassifyWaterFields = lpClassifyWaterFields;'
+  + '\nexports.lpClassifyBuildabilityFields = lpClassifyBuildabilityFields;'
+  + '\nexports.lpParseAmount = lpParseAmount;'
+  + '\nexports.lpClassifyStructureFields = lpClassifyStructureFields;')(sandbox);
 
 const {
   lpClassifyFloodText, lpClassifyFloodFields,
-  lpClassifyCommercialText, lpClassifyCommercialFields
+  lpClassifyCommercialText, lpClassifyCommercialFields,
+  lpClassifyWaterText, lpClassifyWaterFields,
+  lpClassifyBuildabilityFields,
+  lpParseAmount, lpClassifyStructureFields
 } = sandbox;
 
 // Real strings: FEMA descriptions and the LandPortal panel text from the
@@ -47,6 +56,10 @@ const CASES = [
 ];
 
 let failed = 0;
+const check = (name, cond, extra) => {
+  if (!cond) failed += 1;
+  console.log(`  ${cond ? 'PASS' : 'FAIL'}  ${name}${extra ? '  ' + extra : ''}`);
+};
 
 console.log('lpClassifyFloodText');
 for (const [text, expected] of CASES) {
@@ -87,9 +100,9 @@ const multi = [
     expect: 'KEEP'
   },
   {
-    name: 'present but unrecognised → KEEP',
+    name: 'present but unrecognised -> UNREADABLE',
     fields: [{ label: 'Flood Zone', value: '—' }],
-    expect: 'KEEP'
+    expect: 'UNREADABLE'
   },
   { name: 'no fields at all → UNREADABLE', fields: [], expect: 'UNREADABLE' }
 ];
@@ -167,6 +180,87 @@ for (const t2 of COMMERCIAL_MULTI) {
   if (!ok) failed += 1;
   console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${String(got.commercial).padEnd(5)} ${t2.name}  [${got.reason}]`);
 }
+
+/* ------------------------------- Phase 8 ------------------------------- */
+
+const WATER_CASES = [
+  { label: 'Water Feature type(s)', value: 'Canal', expect: true, code: 'CANAL' },
+  { label: 'Water Type', value: 'Lake', expect: true, code: 'LAKE' },
+  { label: 'Water Feature', value: 'Yes', expect: true, code: 'YES' },
+  { label: 'Water Feature', value: 'No', expect: false, code: 'NO' },
+  { label: 'Water Feature', value: '', expect: false, code: 'EMPTY' }
+];
+
+console.log('\nlpClassifyWaterText');
+for (const t3 of WATER_CASES) {
+  const got = lpClassifyWaterText(t3.value, t3.label);
+  const ok = got.water === t3.expect && got.code === t3.code;
+  if (!ok) failed += 1;
+  console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${String(got.water).padEnd(5)} ${String(got.code).padEnd(12)} ${t3.label}: ${JSON.stringify(t3.value)}`);
+}
+
+console.log('\nlpClassifyWaterFields');
+const waterHit = lpClassifyWaterFields([
+  { label: 'Water Feature', value: 'Yes' },
+  { label: 'Water Feature type(s)', value: 'Canal' }
+]);
+check('water fields detect canal/yes',
+  waterHit.water === true && waterHit.reason === 'water_YES' &&
+  waterHit.evidence === 'Water Feature: Yes',
+  JSON.stringify(waterHit));
+const waterNo = lpClassifyWaterFields([{ label: 'Water Feature', value: 'No' }]);
+check('water fields keep No clear',
+  waterNo.water === false && waterNo.reason === 'not_water',
+  JSON.stringify(waterNo));
+const waterEmpty = lpClassifyWaterFields([]);
+check('empty water fields are not water',
+  waterEmpty.water === false && waterEmpty.reason === 'no_water_field_found',
+  JSON.stringify(waterEmpty));
+
+console.log('\nlpClassifyBuildabilityFields');
+for (const [v, e] of [['91.07 %','KEEP'], ['50.00 %','DELETE'], ['49.99 %','DELETE'],
+                      ['45.93 %','DELETE'], ['31.4 %','DELETE'], ['-','DELETE'], ['','DELETE']]) {
+  const got = lpClassifyBuildabilityFields([{ label: 'Buildability total (%)', value: v }]);
+  const ok = got.verdict === e;
+  if (!ok) failed += 1;
+  console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${String(got.verdict).padEnd(7)} pct=${String(got.pct).padEnd(6)} "${v}"`);
+}
+
+console.log('\nlpClassifyStructureFields');
+const F = (o) => Object.entries(o).map(([label, value]) => ({ label, value }));
+
+const STRUCTURE_CASES = [
+  ['78 Brunett Ln, house on it', F({
+    'Building SqFt': '2060.0', 'Number of Bedrooms': '0', 'Number of Baths': '2',
+    'Structure Year Built': '2004', 'Improvement Value': '-',
+    'Total Market Value': '$266,447.00', 'Land Market Value': '$53,500.00' }), 'DELETE'],
+  ['1979 house, 3 bed 2 bath', F({
+    'Building SqFt': '2674.0', 'Number of Bedrooms': '3', 'Number of Baths': '2',
+    'Structure Year Built': '1979', 'Improvement Value': '-' }), 'DELETE'],
+  ['Lee County vacant lot', F({
+    'Building SqFt': '0.0', 'Number of Bedrooms': '0', 'Number of Baths': '-',
+    'Structure Year Built': '-', 'Improvement Value': '-',
+    'Total Market Value': '$21,803.00', 'Land Market Value': '$21,803.00' }), 'KEEP'],
+  ['zero sqft but a year built - not clean', F({
+    'Building SqFt': '0.0', 'Structure Year Built': '1962' }), 'DELETE'],
+  ['sqft blank, nothing else - review, NOT keep', F({
+    'Building SqFt': '-', 'Structure Year Built': '-' }), 'UNKNOWN'],
+  ['sqft blank but values diverge', F({
+    'Building SqFt': '-', 'Structure Year Built': '-',
+    'Total Market Value': '$266,447.00', 'Land Market Value': '$53,500.00' }), 'DELETE'],
+  ['section never rendered', [], 'UNKNOWN']
+];
+
+for (const [name, fields, expect] of STRUCTURE_CASES) {
+  const got = lpClassifyStructureFields(fields);
+  const ok = got.verdict === expect;
+  if (!ok) failed += 1;
+  console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${String(got.verdict).padEnd(7)} ${String(got.reason).padEnd(28)} ${name}`);
+}
+
+// The comma trap: $266,447.00 must not parse as 266.447.
+check('money parses past thousands separators',
+  lpParseAmount('$266,447.00') === 266447, String(lpParseAmount('$266,447.00')));
 
 console.log(failed === 0 ? '\nAll tests passed.' : `\n${failed} test(s) FAILED.`);
 process.exit(failed === 0 ? 0 : 1);

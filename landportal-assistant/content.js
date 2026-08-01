@@ -1,6 +1,7 @@
 'use strict';
 
 /**
+ * landportal-assistant/content.js
  * LandPortal Assistant — content script.
  *
  * Performs ONE step per message and returns. The loop lives in background.js
@@ -19,12 +20,17 @@
     START: 'START',
     PAUSE: 'PAUSE',
     RESUME: 'RESUME',
+    SET_SEARCH_MODE: 'SET_SEARCH_MODE',
     SEARCH_APN: 'SEARCH_APN',
     OPEN_RESULT: 'OPEN_RESULT',
+    AWAIT_PANEL: 'AWAIT_PANEL',
     AWAIT_DETAILS: 'AWAIT_DETAILS',
     AWAIT_SEARCH_PAGE: 'AWAIT_SEARCH_PAGE',
     INSPECT_FLOOD: 'INSPECT_FLOOD',
-    INSPECT_COMMERCIAL: 'INSPECT_COMMERCIAL'
+    INSPECT_COMMERCIAL: 'INSPECT_COMMERCIAL',
+    INSPECT_WATER: 'INSPECT_WATER',
+    INSPECT_BUILDABILITY: 'INSPECT_BUILDABILITY',
+    INSPECT_STRUCTURE: 'INSPECT_STRUCTURE'
   };
 
   /* ------------------------------------------------------------- utilities */
@@ -110,6 +116,52 @@
 
   /* --------------------------------------------------------- search action */
 
+  async function setSearchMode() {
+    const want = String(typeof LP_SEARCH_MODE_VALUE === 'string' ? LP_SEARCH_MODE_VALUE : 'APN');
+    const dropdown = lpQuery(LP_SELECTORS.searchModeDropdown);
+
+    if (!dropdown) {
+      return { ok: false, reason: 'search_mode_not_found', detail: 'searchModeDropdown matched nothing' };
+    }
+
+    const current = (dropdown.value || dropdown.textContent || '').replace(/\s+/g, ' ').trim();
+    if (current.toUpperCase() === want.toUpperCase()) {
+      return { ok: true, mode: want, already: true };
+    }
+
+    if (dropdown.tagName === 'SELECT') {
+      const option = Array.from(dropdown.options || []).find((opt) =>
+        String(opt.value || '').trim().toUpperCase() === want.toUpperCase() ||
+        String(opt.textContent || '').trim().toUpperCase() === want.toUpperCase()
+      );
+      if (!option) return { ok: false, reason: 'search_mode_option_not_found', detail: want };
+      dropdown.value = option.value;
+      dropdown.dispatchEvent(new Event('input', { bubbles: true }));
+      dropdown.dispatchEvent(new Event('change', { bubbles: true }));
+      return { ok: true, mode: want };
+    }
+
+    dropdown.click();
+    await sleep(80);
+
+    const candidates = Array.from(document.querySelectorAll(
+      '[role="option"], [role="menuitem"], option, li, button, [data-value]'
+    ));
+    const option = candidates.find((node) =>
+      (node.textContent || '').replace(/\s+/g, ' ').trim().toUpperCase() === want.toUpperCase()
+    );
+
+    if (!option) return { ok: false, reason: 'search_mode_option_not_found', detail: want };
+    option.click();
+    return { ok: true, mode: want };
+  }
+
+  function clearSearchInput(input) {
+    const clear = lpQuery(LP_SELECTORS.searchClearButton);
+    if (clear) clear.click();
+    setNativeValue(input, '');
+  }
+
   async function searchApn(apn) {
     if (!lpSelectorsConfigured()) {
       return {
@@ -124,22 +176,9 @@
       return { ok: false, reason: 'search_input_not_found', detail: 'searchInput matched nothing' };
     }
 
-    const container = lpQuery(LP_SELECTORS.resultsContainer);
-    if (!container) {
-      return {
-        ok: false,
-        reason: 'results_container_not_found',
-        detail: 'resultsContainer matched nothing before the search'
-      };
-    }
-
-    // Snapshot so we can tell "results changed" from "results were already there".
-    const beforeCount = lpQueryAll(LP_SELECTORS.resultRow, container).length;
-    const beforeText = (container.textContent || '').trim();
-
     try {
       input.focus();
-      setNativeValue(input, '');
+      clearSearchInput(input);
       setNativeValue(input, String(apn));
     } catch (err) {
       return { ok: false, reason: 'input_write_failed', detail: String(err && err.message) };
@@ -160,36 +199,7 @@
       button.click();
     }
 
-    const outcome = await waitFor(() => {
-      const empty = lpQuery(LP_SELECTORS.noResults);
-      if (empty) return { kind: 'no_results', count: 0 };
-
-      const rows = lpQueryAll(LP_SELECTORS.resultRow, container);
-      if (rows.length > 0 && rows.length !== beforeCount) {
-        return { kind: 'results', count: rows.length };
-      }
-
-      const text = (container.textContent || '').trim();
-      if (text && text !== beforeText) return { kind: 'changed', count: rows.length };
-
-      return null;
-    }, { timeout: LP_RESULT_TIMEOUT_MS, root: container });
-
-    if (!outcome.ok) {
-      return { ok: false, reason: 'result_timeout', detail: `no change in ${LP_RESULT_TIMEOUT_MS}ms` };
-    }
-
-    if (outcome.value.kind === 'no_results') {
-      return { ok: false, reason: 'no_results', detail: 'empty-state element rendered', ms: outcome.ms };
-    }
-
-    return {
-      ok: true,
-      resultCount: outcome.value.count,
-      kind: outcome.value.kind,
-      ms: outcome.ms,
-      href: location.href
-    };
+    return { ok: true, kind: 'submitted', href: location.href };
   }
 
 
@@ -200,7 +210,7 @@
    * to open it. Prefers an href so background.js can navigate deterministically
    * and await tab load; falls back to clicking for JS-routed links.
    */
-  function openResult(apn) {
+  async function openResult(apn) {
     if (!lpNavConfigured()) {
       return {
         ok: false,
@@ -209,11 +219,34 @@
       };
     }
 
-    const container = lpQuery(LP_SELECTORS.resultsContainer);
-    const rows = lpQueryAll(LP_SELECTORS.resultRow, container || document);
+    const currentResultState = () => {
+      const currentContainer = lpQuery(LP_SELECTORS.resultsContainer);
+      const currentRows = lpQueryAll(LP_SELECTORS.resultRow, currentContainer || document);
+      return { container: currentContainer, rows: currentRows };
+    };
+
+    let { container, rows } = currentResultState();
 
     if (rows.length === 0) {
-      return { ok: false, reason: 'no_results', detail: 'no result rows on screen' };
+      const outcome = await waitFor(() => {
+        const empty = lpQuery(LP_SELECTORS.noResults);
+        if (empty) return { kind: 'no_results', rows: [] };
+
+        const { container: currentContainer, rows: currentRows } = currentResultState();
+        return currentRows.length
+          ? { kind: 'results', container: currentContainer, rows: currentRows }
+          : null;
+      }, { timeout: LP_RESULT_TIMEOUT_MS, root: document.body });
+
+      if (!outcome.ok) {
+        return { ok: false, reason: 'result_timeout', detail: `no result rows in ${LP_RESULT_TIMEOUT_MS}ms` };
+      }
+      if (outcome.value.kind === 'no_results') {
+        return { ok: false, reason: 'no_results', detail: 'empty-state element rendered', ms: outcome.ms };
+      }
+
+      container = outcome.value.container;
+      rows = outcome.value.rows;
     }
 
     let row = null;
@@ -228,18 +261,40 @@
     } else {
       // exact_apn — the only rule that cannot open the wrong parcel
       const target = lpNormalizeApn(apn);
-      const matches = rows.filter((r) => {
+      const findMatches = (candidateRows) => candidateRows.filter((r) => {
         const cell = lpQuery(LP_SELECTORS.resultRowApn, r);
         const text = cell ? cell.textContent : r.textContent;
-        return lpNormalizeApn(text).includes(target) && target.length > 0;
+        return lpNormalizeApn(text) === target && target.length > 0;
       });
+      let matches = findMatches(rows);
 
       if (matches.length === 0) {
-        return {
-          ok: false,
-          reason: 'no_exact_match',
-          detail: `${rows.length} row(s), none matching ${apn}`
-        };
+        const outcome = await waitFor(() => {
+          const empty = lpQuery(LP_SELECTORS.noResults);
+          if (empty) return { kind: 'no_results', rows: [] };
+
+          const state = currentResultState();
+          const currentMatches = findMatches(state.rows);
+          return currentMatches.length
+            ? { kind: 'matches', container: state.container, rows: state.rows, matches: currentMatches }
+            : null;
+        }, { timeout: LP_RESULT_TIMEOUT_MS, root: document.body });
+
+        if (!outcome.ok) {
+          const state = currentResultState();
+          return {
+            ok: false,
+            reason: 'no_exact_match',
+            detail: `${state.rows.length} row(s), none matching ${apn}`
+          };
+        }
+        if (outcome.value.kind === 'no_results') {
+          return { ok: false, reason: 'no_results', detail: 'empty-state element rendered', ms: outcome.ms };
+        }
+
+        container = outcome.value.container;
+        rows = outcome.value.rows;
+        matches = outcome.value.matches;
       }
       if (matches.length > 1) {
         return {
@@ -269,6 +324,38 @@
   /* ------------------------------------------------------- page readiness */
 
   /** Wait for the details page to render, then confirm it's the right parcel. */
+  async function awaitPanel(apn) {
+    if (!LP_SELECTORS.detailsRoot.length) {
+      return {
+        ok: false,
+        reason: 'panel_selectors_not_configured',
+        detail: 'detailsRoot is required for panel staleness checks'
+      };
+    }
+
+    const want = lpNormalizeApn(apn);
+    const outcome = await waitFor(() => {
+      const panel = lpQuery(LP_SELECTORS.detailsRoot);
+      if (!panel) return null;
+      if (panel.getAttribute('aria-busy') === 'true') return null;
+      const onPage = lpPanelApn(panel);
+      return want && lpNormalizeApn(onPage) === want ? { panel, apnOnPage: onPage } : null;
+    }, { timeout: LP_DETAILS_TIMEOUT_MS, root: document.body });
+
+    if (!outcome.ok) {
+      const onPage = lpPanelApn(lpQuery(LP_SELECTORS.detailsRoot));
+      return { ok: false, reason: 'panel_apn_timeout',
+        detail: `panel Parcel ID stayed ${onPage || '(blank)'}, expected ${apn}` };
+    }
+
+    return {
+      ok: true,
+      apnOnPage: outcome.value.apnOnPage,
+      href: location.href,
+      ms: outcome.ms
+    };
+  }
+
   async function awaitDetails(apn) {
     if (!LP_SELECTORS.detailsRoot.length) {
       return { ok: false, reason: 'nav_selectors_not_configured', detail: 'detailsRoot is empty' };
@@ -283,25 +370,19 @@
       return { ok: false, reason: 'details_timeout', detail: `detailsRoot absent after ${LP_DETAILS_TIMEOUT_MS}ms` };
     }
 
-    // Verify the parcel identity when a detailsApn selector is available.
-    if (LP_SELECTORS.detailsApn.length) {
-      const node = lpQuery(LP_SELECTORS.detailsApn);
-      const onPage = node ? node.textContent : '';
-      const want = lpNormalizeApn(apn);
-      const got = lpNormalizeApn(onPage);
+    const onPage = lpPanelApn(lpQuery(LP_SELECTORS.detailsRoot));
+    const want = lpNormalizeApn(apn);
+    const got = lpNormalizeApn(onPage);
 
-      if (want && got && !got.includes(want)) {
-        return {
-          ok: false,
-          reason: 'apn_mismatch',
-          detail: `page shows ${String(onPage).trim().slice(0, 40)}, expected ${apn}`
-        };
-      }
-
-      return { ok: true, apnOnPage: String(onPage).trim(), href: location.href, ms: outcome.ms };
+    if (want && got && got !== want) {
+      return {
+        ok: false,
+        reason: 'apn_mismatch',
+        detail: `panel shows ${onPage.slice(0, 40)}, expected ${apn}`
+      };
     }
 
-    return { ok: true, apnOnPage: '', href: location.href, ms: outcome.ms };
+    return { ok: true, apnOnPage: onPage, href: location.href, ms: outcome.ms };
   }
 
   /** Wait for the search page to be usable again after coming back. */
@@ -333,11 +414,12 @@
    *   <div>Label</div><div>Value</div>   (sibling)
    *   <tr><td>Label</td><td>Value</td>   (parent's next cell)
    */
-  function valueForLabel(labelText) {
+  function valueForLabel(labelText, root) {
     const want = labelKey(labelText);
     if (!want) return null;
 
-    const nodes = document.querySelectorAll(
+    const scope = root || document;
+    const nodes = scope.querySelectorAll(
       'dt, th, td, label, span, div, p, strong, b'
     );
 
@@ -381,16 +463,16 @@
    * Collect the values for one labelled group. Direct selectors win when
    * configured; otherwise fall back to label matching.
    */
-  function collectFields(directSelectors, labels, tag) {
+  function collectFields(directSelectors, labels, tag, root) {
     const found = [];
 
-    for (const node of lpQueryAll(directSelectors)) {
+    for (const node of lpQueryAll(directSelectors, root)) {
       const text = (node.textContent || '').replace(/\s+/g, ' ').trim();
       if (text) found.push({ label: tag, value: text, via: 'selector' });
     }
 
     for (const label of labels || []) {
-      const hit = valueForLabel(label);
+      const hit = valueForLabel(label, root);
       if (hit) found.push(hit);
     }
 
@@ -400,13 +482,27 @@
   const lpLabels = (key) =>
     (typeof LP_LABELS === 'object' && LP_LABELS && LP_LABELS[key]) || [];
 
+  async function readyPanelSections(panel) {
+    const need = ['fema flood zone', 'buildability total (%)', 'structure year built'];
+    for (let i = 0; i < 20; i += 1) {
+      lpOpenAllTabs(panel);
+      const titles = Array.from(panel.querySelectorAll('span.tab-row__title'))
+        .map((t) => (t.textContent || '').trim().toLowerCase());
+      if (need.every((n) => titles.includes(n))) return true;
+      await sleep(150);
+    }
+    return false;
+  }
+
   /** Phase 5: read flood fields on the loaded details page and classify. */
-  function inspectFlood(apn) {
-    if (!lpQuery(LP_SELECTORS.detailsRoot)) {
+  async function inspectFlood(apn) {
+    const panel = lpQuery(LP_SELECTORS.detailsRoot);
+    if (!panel) {
       return { ok: false, reason: 'not_on_details_page', detail: 'detailsRoot absent' };
     }
+    const sectionsReady = await readyPanelSections(panel);
 
-    const fields = collectFields(LP_SELECTORS.floodFields, lpLabels('flood'), 'floodFields');
+    const fields = collectFields(LP_SELECTORS.floodFields, lpLabels('flood'), 'floodFields', panel);
     const verdict = lpClassifyFloodFields(fields);
 
     return {
@@ -417,19 +513,22 @@
       evidence: verdict.evidence,
       matched: verdict.matched || '',
       fieldsFound: fields.length,
+      sectionsReady,
       details: verdict.details,
       href: location.href
     };
   }
 
   /** Phase 6: read Parcel Use / Property Type / Zoning and flag commercial. */
-  function inspectCommercial(apn) {
-    if (!lpQuery(LP_SELECTORS.detailsRoot)) {
+  async function inspectCommercial(apn) {
+    const panel = lpQuery(LP_SELECTORS.detailsRoot);
+    if (!panel) {
       return { ok: false, reason: 'not_on_details_page', detail: 'detailsRoot absent' };
     }
+    await readyPanelSections(panel);
 
     const fields = collectFields(
-      LP_SELECTORS.commercialFields, lpLabels('commercial'), 'commercialFields'
+      LP_SELECTORS.commercialFields, lpLabels('commercial'), 'commercialFields', panel
     );
     const verdict = lpClassifyCommercialFields(fields);
 
@@ -441,7 +540,82 @@
       evidence: verdict.evidence,
       matched: verdict.matched || '',
       fieldsFound: fields.length,
+      mode: typeof LP_COMMERCIAL_MODE === 'string' ? LP_COMMERCIAL_MODE : 'review',
       details: verdict.details,
+      href: location.href
+    };
+  }
+
+  async function inspectWater(apn) {
+    const panel = lpQuery(LP_SELECTORS.detailsRoot);
+    if (!panel) {
+      return { ok: false, reason: 'not_on_details_page', detail: 'detailsRoot absent' };
+    }
+    await readyPanelSections(panel);
+
+    const fields = collectFields([], lpLabels('water'), 'waterFields', panel);
+    const verdict = lpClassifyWaterFields(fields);
+
+    return {
+      ok: true,
+      apn,
+      water: verdict.water,
+      reason: verdict.reason,
+      evidence: verdict.evidence,
+      matched: verdict.matched || '',
+      fieldsFound: fields.length,
+      details: verdict.details,
+      mode: typeof LP_WATER_MODE === 'string' ? LP_WATER_MODE : 'flag',
+      href: location.href
+    };
+  }
+
+  async function inspectBuildability(apn) {
+    const panel = lpQuery(LP_SELECTORS.detailsRoot);
+    if (!panel) {
+      return { ok: false, reason: 'not_on_details_page', detail: 'detailsRoot absent' };
+    }
+    const sectionsReady = await readyPanelSections(panel);
+
+    const fields = collectFields([], lpLabels('buildability'), 'buildabilityFields', panel);
+    const verdict = lpClassifyBuildabilityFields(fields);
+
+    return {
+      ok: true,
+      apn,
+      verdict: verdict.verdict,
+      reason: verdict.reason,
+      evidence: verdict.evidence,
+      pct: verdict.pct,
+      mode: typeof LP_BUILDABILITY_MODE === 'string' ? LP_BUILDABILITY_MODE : 'review',
+      fieldsFound: fields.length,
+      sectionsReady,
+      details: verdict.details,
+      href: location.href
+    };
+  }
+
+  async function inspectStructure(apn) {
+    const panel = lpQuery(LP_SELECTORS.detailsRoot);
+    if (!panel) {
+      return { ok: false, reason: 'not_on_details_page', detail: 'detailsRoot absent' };
+    }
+    const sectionsReady = await readyPanelSections(panel);
+
+    const fields = collectFields([], lpLabels('structure'), 'structureFields', panel);
+    const verdict = lpClassifyStructureFields(fields);
+
+    return {
+      ok: true,
+      apn,
+      verdict: verdict.verdict,
+      reason: verdict.reason,
+      evidence: verdict.evidence,
+      sqft: verdict.sqft,
+      signals: verdict.signals,
+      mode: typeof LP_STRUCTURE_MODE === 'string' ? LP_STRUCTURE_MODE : 'review',
+      fieldsFound: fields.length,
+      sectionsReady,
       href: location.href
     };
   }
@@ -475,9 +649,27 @@
           }));
         return true; // async
 
+      case MSG.SET_SEARCH_MODE:
+        setSearchMode()
+          .then(sendResponse)
+          .catch((err) => sendResponse({
+            ok: false,
+            reason: 'exception',
+            detail: String((err && err.message) || err)
+          }));
+        return true;
+
       case MSG.OPEN_RESULT:
-        sendResponse(openResult((msg.payload && msg.payload.apn) || ''));
-        return false;
+        openResult((msg.payload && msg.payload.apn) || '')
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, reason: 'exception', detail: String(err && err.message) }));
+        return true;
+
+      case MSG.AWAIT_PANEL:
+        awaitPanel((msg.payload && msg.payload.apn) || '')
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, reason: 'exception', detail: String(err && err.message) }));
+        return true;
 
       case MSG.AWAIT_DETAILS:
         awaitDetails((msg.payload && msg.payload.apn) || '')
@@ -492,12 +684,34 @@
         return true;
 
       case MSG.INSPECT_FLOOD:
-        sendResponse(inspectFlood((msg.payload && msg.payload.apn) || ''));
-        return false;
+        inspectFlood((msg.payload && msg.payload.apn) || '')
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, reason: 'exception', detail: String(err && err.message) }));
+        return true;
 
       case MSG.INSPECT_COMMERCIAL:
-        sendResponse(inspectCommercial((msg.payload && msg.payload.apn) || ''));
-        return false;
+        inspectCommercial((msg.payload && msg.payload.apn) || '')
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, reason: 'exception', detail: String(err && err.message) }));
+        return true;
+
+      case MSG.INSPECT_WATER:
+        inspectWater((msg.payload && msg.payload.apn) || '')
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, reason: 'exception', detail: String(err && err.message) }));
+        return true;
+
+      case MSG.INSPECT_BUILDABILITY:
+        inspectBuildability((msg.payload && msg.payload.apn) || '')
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, reason: 'exception', detail: String(err && err.message) }));
+        return true;
+
+      case MSG.INSPECT_STRUCTURE:
+        inspectStructure((msg.payload && msg.payload.apn) || '')
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, reason: 'exception', detail: String(err && err.message) }));
+        return true;
 
       case MSG.START:
       case MSG.PAUSE:
